@@ -303,6 +303,25 @@ def walk_back_onset(bt, by, L0, L1, frac=0.15):
     return bt[last]
 
 
+def cross_time(ct, cy, L0, L1, frac):
+    """Interpolated last time the curve (ct, cy) was at or below
+    L0 + frac*(L1-L0), walking back from the end."""
+    cut = L0 + frac * (L1 - L0)
+    last = -1
+    for i, val in enumerate(cy):
+        if val <= cut:
+            last = i
+    if last < 0:
+        return ct[0]
+    if last >= len(ct) - 1:
+        return ct[-1]
+    y0, y1 = cy[last], cy[last + 1]
+    if y1 <= y0:
+        return ct[last]
+    w = (cut - y0) / (y1 - y0)
+    return ct[last] + w * (ct[last + 1] - ct[last])
+
+
 def scan_two_split(pfx, n, min_pre, min_mid, min_post):
     """Best two-split (const|const|const): returns (k1, k2, sse)."""
     best = (None, -1, -1)
@@ -438,6 +457,8 @@ def classify(timestamps, values):
     L1 = trimmed_level(by[-k_edge:], drop_high=False)
     end_up = L1 - L0
 
+
+
     # clipped copy for changepoint scans (tames heavy tails)
     med_all = median(c_y)
     yc = [clamp(x, med_all - 1.5, med_all + 1.5) for x in c_y]
@@ -514,13 +535,31 @@ def classify(timestamps, values):
         post_head = median(c_y[k_s:k_s + 3])
         if post_head - pre_tail > max(thr_, 0.30 * end_up_):
             return tau_s
-        # Primary estimator (best across rise shapes on held-out
-        # synthetic data): the 15% walk-back crossing of the smoothed
-        # binned curve.  Fall back to the median of the three
-        # estimators when the walk-back split fails confirmation.
-        wb = walk_back_onset(bt, by, L0, L1, 0.15)
-        k_w = min(range(nc), key=lambda i: abs(c_t[i] - wb))
-        tau_w = onset_mid(max(1, k_w))
+        # Primary estimator: median of three walk-back variants of
+        # the binned curve (all use the 15% level crossing, whose lag
+        # behind the true onset is the most stable signal available
+        # at this noise level; per-shape model fits proved too noisy
+        # to route on): the plain bin walk-back, the interpolated
+        # crossing, and the crossing shifted back by 15% of the
+        # 15%->50% span (partial lag correction).
+        def wb_tau(frac):
+            wb = walk_back_onset(bt, by, L0, L1, frac)
+            k_w = min(range(nc), key=lambda i: abs(c_t[i] - wb))
+            return onset_mid(max(1, k_w))
+        def ct_tau(est_time):
+            k_w = min(range(nc), key=lambda i: abs(c_t[i] - est_time))
+            return onset_mid(max(1, k_w))
+        tau_w = wb_tau(0.15)
+        t15 = cross_time(bt, by, L0, L1, 0.15)
+        t50 = cross_time(bt, by, L0, L1, 0.50)
+        tau_i = ct_tau(t15)
+        if t50 > t15 + 0.5:
+            tau_c = ct_tau(t15 - 0.15 * (t50 - t15))
+        else:
+            tau_c = tau_w
+        tau_ens = median([tau_w, tau_i, tau_c])
+        if confirmed(tau_ens):
+            return tau_ens
         if confirmed(tau_w):
             return tau_w
         k_h, _, slope_h = scan_hinge(pfx, c_t, nc, 6, 3)
@@ -654,7 +693,7 @@ def classify(timestamps, values):
                 hinge_ratio = best_h / sse_u
                 if hinge_ratio < 0.82:
                     is_rise = True
-            if is_rise and hinge_ratio >= 0.5:
+            if is_rise and hinge_ratio >= 0.65:
                 # flat-tail veto: a step's plateau is flat through the
                 # last 30% of the series; a (non-saturating) rise is not
                 span_all = bt[-1] - bt[0] if nb >= 2 else 0.0

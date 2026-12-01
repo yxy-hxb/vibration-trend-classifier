@@ -22,7 +22,7 @@ Method (all statistics robust, in log10 amplitude space):
          curve keeps rising after the shift (post-segment slope, gain
          after the midpoint crossing, or a hinge fitting much better
          than a step) the change is a sustained_rise, whose onset is
-         the 15% walk-back crossing of the smoothed curve (hinge scans
+         the walk-back crossing of the smoothed curve (hinge scans
          as fallback), otherwise it is a step_stable.
   5. The reported onset is the midpoint between the two cleaned active
      readings bracketing the chosen split.
@@ -525,23 +525,22 @@ def classify(timestamps, values):
         return "no_change", None
 
     def rise_onset(k_s, tau_s, eff_s, end_up_, thr_):
-        """Onset for a sustained rise, by shape:
+        """Onset for a sustained rise:
         - starts with a jump (two-stage): the step split itself;
-        - accelerating post segment: power-1.5 hinge;
-        - decelerating post segment: 15% walk-back on the binned curve;
-        - otherwise: the linear hinge (falling back to the step split
-          when the hinge split fails confirmation)."""
+        - otherwise: the median of three walk-back variants at the
+          12-13% level crossing (see below), with hinge estimates as
+          confirmation fallbacks."""
         pre_tail = median(c_y[max(0, k_s - 3):k_s])
         post_head = median(c_y[k_s:k_s + 3])
         if post_head - pre_tail > max(thr_, 0.30 * end_up_):
             return tau_s
         # Primary estimator: median of three walk-back variants of
-        # the binned curve (all use the 15% level crossing, whose lag
-        # behind the true onset is the most stable signal available
-        # at this noise level; per-shape model fits proved too noisy
-        # to route on): the plain bin walk-back, the interpolated
-        # crossing, and the crossing shifted back by 15% of the
-        # 15%->50% span (partial lag correction).
+        # the binned curve, whose lag behind the true onset is the
+        # most stable signal available at this noise level (per-shape
+        # model fits proved too noisy to route on): the plain bin
+        # walk-back at 12%, the interpolated crossing at 13%, and
+        # that crossing shifted back by 15% of the 13%->50% span
+        # (partial lag correction).
         def wb_tau(frac):
             wb = walk_back_onset(bt, by, L0, L1, frac)
             k_w = min(range(nc), key=lambda i: abs(c_t[i] - wb))
@@ -549,8 +548,8 @@ def classify(timestamps, values):
         def ct_tau(est_time):
             k_w = min(range(nc), key=lambda i: abs(c_t[i] - est_time))
             return onset_mid(max(1, k_w))
-        tau_w = wb_tau(0.15)
-        t15 = cross_time(bt, by, L0, L1, 0.15)
+        tau_w = wb_tau(0.12)
+        t15 = cross_time(bt, by, L0, L1, 0.13)
         t50 = cross_time(bt, by, L0, L1, 0.50)
         tau_i = ct_tau(t15)
         if t50 > t15 + 0.5:

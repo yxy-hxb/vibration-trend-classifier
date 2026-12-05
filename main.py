@@ -534,6 +534,36 @@ def classify(timestamps, values):
         post_head = median(c_y[k_s:k_s + 3])
         if post_head - pre_tail > max(thr_, 0.30 * end_up_):
             return tau_s
+        # Convex-hinge candidate: an accelerating (power 1.3-1.8)
+        # sustained rise is nearly flat just after onset, so the
+        # walk-back ensemble below lags its true onset by ~10 days.
+        # A power hinge fitted on the binned curve can recover it --
+        # but only when it clearly beats the linear hinge (SSE ratio
+        # < 0.85 on the same bins) and its tau passes confirmation;
+        # per-shape model fits proved too noisy to route on without
+        # that margin, so anything weaker keeps the ensemble onset.
+        tau_p = None
+        if nb >= 10:
+            med_b = median(by)
+            yb = [clamp(x, med_b - 1.5, med_b + 1.5) for x in by]
+            pfx_b = Prefix(bt, yb)
+            _, sse_h_b, _ = scan_hinge(pfx_b, bt, nb, 6, 3)
+            taus_p, sse_p = [], None
+            for pw in (1.3, 1.5, 1.8):
+                k_pw, sse_pw = scan_hinge_power(bt, yb, pw)
+                if sse_pw is None:
+                    continue
+                taus_p.append(0.5 * (bt[k_pw - 1] + bt[k_pw])
+                              if 0 < k_pw < nb else bt[0])
+                if sse_p is None or sse_pw < sse_p:
+                    sse_p = sse_pw
+            if taus_p and sse_h_b and sse_p is not None \
+                    and sse_p < 0.85 * sse_h_b:
+                raw_p = median(taus_p)
+                k_wp = min(range(nc), key=lambda i: abs(c_t[i] - raw_p))
+                tau_p = onset_mid(max(1, k_wp))
+                if confirmed(tau_p):
+                    return tau_p
         # Primary estimator: median of three walk-back variants of
         # the binned curve, whose lag behind the true onset is the
         # most stable signal available at this noise level (per-shape
